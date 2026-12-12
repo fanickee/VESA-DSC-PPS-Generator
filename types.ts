@@ -1,9 +1,6 @@
 
 export const DSC_NUM_BUF_RANGES = 15;
 export const SDE_DSC_PPS_SIZE = 128;
-export const DSC_PPS_BPC_SHIFT = 4;
-export const DSC_PPS_MSB_SHIFT = 8;
-export const DSC_PPS_LSB_MASK = 0xFF;
 
 export interface DrmDscRcRangeParameters {
   range_min_qp: number;
@@ -12,6 +9,7 @@ export interface DrmDscRcRangeParameters {
 }
 
 export interface DrmDscConfig {
+  pps_identifier: number;
   line_buf_depth: number;
   bits_per_component: number;
   convert_rgb: boolean;
@@ -57,6 +55,7 @@ export interface DrmDscConfig {
 }
 
 export const createEmptyDscConfig = (): DrmDscConfig => ({
+  pps_identifier: 0,
   line_buf_depth: 0,
   bits_per_component: 8,
   convert_rgb: false,

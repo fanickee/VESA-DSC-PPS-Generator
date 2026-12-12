@@ -1,23 +1,10 @@
-import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite'
+import tailwindcss from '@tailwindcss/vite';
 
-export default defineConfig(({ mode }) => {
-    const env = loadEnv(mode, '.', '');
-    return {
-      base: "VESA-DSC-PPS-Generator",
-      server: {
-        port: 3000,
-        host: '0.0.0.0',
-      },
-      plugins: [react(),tailwindcss(),],
-      define: {
-      },
-      resolve: {
-        alias: {
-          '@': path.resolve(__dirname, '.'),
-        }
-      }
-    };
-});
+export default defineConfig(({ mode }) => ({
+  base: mode === 'tauri' ? './' : mode === 'development' ? '/' : '/VESA-DSC-PPS-Generator/',
+  resolve: { alias: { '@': import.meta.dirname } },
+  server: { port: 3000, host: '0.0.0.0' },
+  plugins: [react(), tailwindcss()],
+}));

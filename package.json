@@ -6,13 +6,15 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build_tauri": "vite build --config vite.tauri.config.ts",
+    "build_tauri": "vite build --mode tauri",
     "preview": "vite preview",
-    "deploy": "vite build && gh-pages -d dist"
+    "deploy": "vite build && gh-pages -d dist",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-isolation=none \"tests/*.test.ts\""
   },
   "dependencies": {
-    "@fortawesome/fontawesome-free": "^7.1.0",
     "@tailwindcss/vite": "^4.1.18",
+    "lucide-react": "^1.91.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "tailwindcss": "^4.1.18"
@@ -20,6 +22,8 @@
   "devDependencies": {
     "@tauri-apps/cli": "^2.9.6",
     "@types/node": "^22.14.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.0.0",
     "gh-pages": "^6.3.0",
     "typescript": "~5.8.2",

@@ -1,430 +1,182 @@
+import { createEmptyDscConfig, DSC_NUM_BUF_RANGES, SDE_DSC_PPS_SIZE } from '../types.ts';
+import type { DrmDscConfig } from '../types.ts';
 
-import { 
-  DrmDscConfig, 
-  DrmDscRcRangeParameters,
-  DSC_NUM_BUF_RANGES, 
-  SDE_DSC_PPS_SIZE,
-  DSC_PPS_BPC_SHIFT,
-  DSC_PPS_MSB_SHIFT,
-  DSC_PPS_LSB_MASK,
-  createEmptyDscConfig
-} from '../types';
+// Each entry is [PPS byte, bit width, optional shift]. Multi-byte values are big-endian.
+// The codec, form limits and byte highlighting all use the same layout.
+const numbers = {
+  dsc_version_major: [0, 4, 4],
+  dsc_version_minor: [0, 4],
+  pps_identifier: [1, 8],
+  line_buf_depth: [3, 4],
+  bits_per_component: [3, 4, 4],
+  bits_per_pixel: [4, 10],
+  pic_height: [6, 16],
+  pic_width: [8, 16],
+  slice_height: [10, 16],
+  slice_width: [12, 16],
+  slice_chunk_size: [14, 16],
+  initial_xmit_delay: [16, 10],
+  initial_dec_delay: [18, 16],
+  initial_scale_value: [21, 6],
+  scale_increment_interval: [22, 16],
+  scale_decrement_interval: [24, 12],
+  first_line_bpg_offset: [27, 5],
+  nfl_bpg_offset: [28, 16],
+  slice_bpg_offset: [30, 16],
+  initial_offset: [32, 16],
+  final_offset: [34, 16],
+  flatness_min_qp: [36, 5],
+  flatness_max_qp: [37, 5],
+  rc_model_size: [38, 16],
+  rc_edge_factor: [40, 4],
+  rc_quant_incr_limit0: [41, 5],
+  rc_quant_incr_limit1: [42, 5],
+  rc_tgt_offset_high: [43, 4, 4],
+  rc_tgt_offset_low: [43, 4],
+  second_line_bpg_offset: [89, 5],
+  nsl_bpg_offset: [90, 16],
+  second_line_offset_adj: [92, 16],
+} as const;
 
-/**
- * Encodes a DrmDscConfig into a 128-byte PPS buffer.
- */
-export function encodeDscToPPS(dsc: DrmDscConfig, ppsId: number = 0): Uint8Array {
+const flags = {
+  block_pred_enable: [4, 5],
+  convert_rgb: [4, 4],
+  simple_422: [4, 3],
+  vbr_enable: [4, 2],
+  native_422: [88, 0],
+  native_420: [88, 1],
+} as const;
+
+export type NumericField = keyof typeof numbers;
+export type FlagField = keyof typeof flags;
+const numericKeys = Object.keys(numbers) as NumericField[];
+const flagKeys = Object.keys(flags) as FlagField[];
+
+export function isNative(dsc: DrmDscConfig) {
+  return dsc.dsc_version_minor >= 2 && (dsc.native_420 || dsc.native_422);
+}
+
+export function fieldLimits(key: NumericField, dsc: DrmDscConfig) {
+  const step = key === 'bits_per_pixel' && isNative(dsc) ? 0.5 : 1;
+  return { max: ((1 << numbers[key][1]) - 1) * step, step };
+}
+
+// Constrain form edits only. Raw captures can contain conflicting flags and must remain inspectable.
+export function changeMode(dsc: DrmDscConfig, field: FlagField | 'dsc_version_minor', value: boolean | number) {
+  const next = { ...dsc, [field]: value };
+  if (next.dsc_version_minor < 2 || (field === 'simple_422' && value)) {
+    next.native_422 = next.native_420 = false;
+  } else if (value && (field === 'native_422' || field === 'native_420')) {
+    next.simple_422 = false;
+    next.native_422 = field === 'native_422';
+    next.native_420 = field === 'native_420';
+  }
+  // A new mode must still represent the same logical rate in the 10-bit PPS field.
+  const { max, step } = fieldLimits('bits_per_pixel', next);
+  if (next.bits_per_pixel > max || next.bits_per_pixel % step !== 0) return dsc;
+  if (dsc.native_420 && !next.native_420) {
+    next.second_line_bpg_offset = next.nsl_bpg_offset = next.second_line_offset_adj = 0;
+  }
+  return next;
+}
+
+/** Short captures are common in register dumps. The missing tail is all zeros. */
+function copyPps(source?: Uint8Array) {
   const buf = new Uint8Array(SDE_DSC_PPS_SIZE);
-  let offset = 0;
-
-  // PPS0
-  buf[offset++] = (dsc.dsc_version_minor & 0x0F) | ((dsc.dsc_version_major & 0x0F) << 4);
-  // PPS1
-  buf[offset++] = (ppsId & 0xFF);
-  // PPS2 Reserved
-  offset++;
-
-  // PPS3
-  let data = (dsc.line_buf_depth & 0x0F);
-  data |= ((dsc.bits_per_component & 0x0F) << DSC_PPS_BPC_SHIFT);
-  buf[offset++] = data;
-
-  // PPS4 & 5
-  let bpp = dsc.bits_per_pixel;
-  if (dsc.native_422 || dsc.native_420) bpp = 2 * bpp;
-  
-  data = (bpp >> DSC_PPS_MSB_SHIFT) & 0x03;
-  data |= ((dsc.block_pred_enable ? 1 : 0) << 5);
-  data |= ((dsc.convert_rgb ? 1 : 0) << 4);
-  data |= ((dsc.simple_422 ? 1 : 0) << 3);
-  data |= ((dsc.vbr_enable ? 1 : 0) << 2);
-  buf[offset++] = data; // PPS4
-  buf[offset++] = (bpp & DSC_PPS_LSB_MASK); // PPS5
-
-  // PPS6-7: pic_height
-  buf[offset++] = (dsc.pic_height >> 8) & 0xFF;
-  buf[offset++] = dsc.pic_height & 0xFF;
-  
-  // PPS8-9: pic_width
-  buf[offset++] = (dsc.pic_width >> 8) & 0xFF;
-  buf[offset++] = dsc.pic_width & 0xFF;
-
-  // PPS10-11: slice_height
-  buf[offset++] = (dsc.slice_height >> 8) & 0xFF;
-  buf[offset++] = dsc.slice_height & 0xFF;
-
-  // PPS12-13: slice_width
-  buf[offset++] = (dsc.slice_width >> 8) & 0xFF;
-  buf[offset++] = dsc.slice_width & 0xFF;
-
-  // PPS14-15: slice_chunk_size
-  buf[offset++] = (dsc.slice_chunk_size >> 8) & 0xFF;
-  buf[offset++] = dsc.slice_chunk_size & 0xFF;
-
-  // PPS16-17: initial_xmit_delay
-  buf[offset++] = (dsc.initial_xmit_delay >> 8) & 0x03;
-  buf[offset++] = dsc.initial_xmit_delay & 0xFF;
-
-  // PPS18-19: initial_dec_delay
-  buf[offset++] = (dsc.initial_dec_delay >> 8) & 0xFF;
-  buf[offset++] = dsc.initial_dec_delay & 0xFF;
-
-  // PPS20 Reserved
-  offset++;
-
-  // PPS21: initial_scale_value
-  buf[offset++] = (dsc.initial_scale_value & 0x3F);
-
-  // PPS22-23: scale_increment_interval
-  buf[offset++] = (dsc.scale_increment_interval >> 8) & 0xFF;
-  buf[offset++] = dsc.scale_increment_interval & 0xFF;
-
-  // PPS24-25: scale_decrement_interval
-  buf[offset++] = (dsc.scale_decrement_interval >> 8) & 0x0F;
-  buf[offset++] = dsc.scale_decrement_interval & 0xFF;
-
-  // PPS26 Reserved
-  offset++;
-
-  // PPS27: first_line_bpg_offset
-  buf[offset++] = (dsc.first_line_bpg_offset & 0x1F);
-
-  // PPS28-29: nfl_bpg_offset
-  buf[offset++] = (dsc.nfl_bpg_offset >> 8) & 0xFF;
-  buf[offset++] = dsc.nfl_bpg_offset & 0xFF;
-
-  // PPS30-31: slice_bpg_offset
-  buf[offset++] = (dsc.slice_bpg_offset >> 8) & 0xFF;
-  buf[offset++] = dsc.slice_bpg_offset & 0xFF;
-
-  // PPS32-33: initial_offset
-  buf[offset++] = (dsc.initial_offset >> 8) & 0xFF;
-  buf[offset++] = dsc.initial_offset & 0xFF;
-
-  // PPS34-35: final_offset
-  buf[offset++] = (dsc.final_offset >> 8) & 0xFF;
-  buf[offset++] = dsc.final_offset & 0xFF;
-
-  // PPS36: flatness_min_qp
-  buf[offset++] = (dsc.flatness_min_qp & 0x1F);
-  // PPS37: flatness_max_qp
-  buf[offset++] = (dsc.flatness_max_qp & 0x1F);
-
-  // PPS38-39: rc_model_size
-  buf[offset++] = (dsc.rc_model_size >> 8) & 0xFF;
-  buf[offset++] = dsc.rc_model_size & 0xFF;
-
-  // PPS40: rc_edge_factor
-  buf[offset++] = (dsc.rc_edge_factor & 0x0F);
-
-  // PPS41: rc_quant_incr_limit0
-  buf[offset++] = (dsc.rc_quant_incr_limit0 & 0x1F);
-  // PPS42: rc_quant_incr_limit1
-  buf[offset++] = (dsc.rc_quant_incr_limit1 & 0x1F);
-
-  // PPS43: rc_tgt_offset
-  buf[offset++] = ((dsc.rc_tgt_offset_high & 0x0F) << 4) | (dsc.rc_tgt_offset_low & 0x0F);
-
-  // PPS44-57: rc_buf_thresh
-  for (let i = 0; i < DSC_NUM_BUF_RANGES - 1; i++) {
-    buf[offset++] = (dsc.rc_buf_thresh[i] & 0xFF);
-  }
-
-  // PPS58-87: rc_range_params
-  for (let i = 0; i < DSC_NUM_BUF_RANGES; i++) {
-    const p = dsc.rc_range_params[i];
-    // Byte 0
-    let b0 = (p.range_min_qp & 0x1F) << 3;
-    b0 |= ((p.range_max_qp >> 2) & 0x07);
-    buf[offset++] = b0;
-    // Byte 1
-    let b1 = (p.range_max_qp & 0x03) << 6;
-    b1 |= (p.range_bpg_offset & 0x3F); // Signed value encoded as bits
-    buf[offset++] = b1;
-  }
-
-  // PPS88-93: DSC 1.2 specific logic
-  // Matched to C code: if (dsc->dsc_version_minor == 0x2)
-  if (dsc.dsc_version_minor >= 0x02) {
-    let nativeData = 0;
-    if (dsc.native_422) {
-      nativeData = 0x01; // BIT(0)
-    } else if (dsc.native_420) {
-      nativeData = 0x02; // BIT(1)
-    }
-    
-    buf[offset++] = nativeData;                 // PPS88
-    buf[offset++] = dsc.second_line_bpg_offset; // PPS89
-
-    buf[offset++] = (dsc.nsl_bpg_offset >> 8) & 0xFF; // PPS90
-    buf[offset++] = dsc.nsl_bpg_offset & 0xFF;        // PPS91
-
-    buf[offset++] = (dsc.second_line_offset_adj >> 8) & 0xFF; // PPS92
-    buf[offset++] = dsc.second_line_offset_adj & 0xFF;        // PPS93
-  }
-
+  if (source) buf.set(source.subarray(0, SDE_DSC_PPS_SIZE));
   return buf;
 }
 
-/**
- * Decodes a 128-byte PPS buffer into a DrmDscConfig structure.
- */
-export function decodePPSToDsc(buf: Uint8Array): DrmDscConfig {
-  const dsc = createEmptyDscConfig();
-  let offset = 0;
+/** Encode over an optional original capture, preserving every reserved bit. */
+export function encodeDscToPPS(dsc: DrmDscConfig, ppsId = dsc.pps_identifier, original?: Uint8Array): Uint8Array {
+  const buf = copyPps(original);
+  const view = new DataView(buf.buffer);
+  const v12 = dsc.dsc_version_minor >= 2;
+  // On an explicit version downgrade, remove the now-inapplicable DSC 1.2 extension.
+  if (!v12 && (buf[0] & 15) >= 2) buf.fill(0, 88, 94);
 
-  // PPS0
-  const v = buf[offset++];
-  dsc.dsc_version_minor = v & 0x0F;
-  dsc.dsc_version_major = (v >> 4) & 0x0F;
-  
-  // Skip PPS1-2
-  offset += 2;
-
-  // PPS3
-  const p3 = buf[offset++];
-  dsc.line_buf_depth = p3 & 0x0F;
-  dsc.bits_per_component = (p3 >> DSC_PPS_BPC_SHIFT) & 0x0F;
-
-  // PPS4-5
-  const p4 = buf[offset++];
-  const p5 = buf[offset++];
-  dsc.block_pred_enable = ((p4 >> 5) & 0x01) === 1;
-  dsc.convert_rgb = ((p4 >> 4) & 0x01) === 1;
-  dsc.simple_422 = ((p4 >> 3) & 0x01) === 1;
-  dsc.vbr_enable = ((p4 >> 2) & 0x01) === 1;
-  
-  let bpp_raw = ((p4 & 0x03) << DSC_PPS_MSB_SHIFT) | p5;
-
-  // PPS6-15
-  dsc.pic_height = (buf[offset++] << 8) | buf[offset++];
-  dsc.pic_width = (buf[offset++] << 8) | buf[offset++];
-  dsc.slice_height = (buf[offset++] << 8) | buf[offset++];
-  dsc.slice_width = (buf[offset++] << 8) | buf[offset++];
-  dsc.slice_chunk_size = (buf[offset++] << 8) | buf[offset++];
-
-  // PPS16-17
-  dsc.initial_xmit_delay = ((buf[offset++] & 0x03) << 8) | buf[offset++];
-
-  // PPS18-19
-  dsc.initial_dec_delay = (buf[offset++] << 8) | buf[offset++];
-
-  // Skip PPS20
-  offset++;
-
-  // PPS21
-  dsc.initial_scale_value = buf[offset++] & 0x3F;
-
-  // PPS22-23
-  dsc.scale_increment_interval = (buf[offset++] << 8) | buf[offset++];
-
-  // PPS24-25
-  dsc.scale_decrement_interval = ((buf[offset++] & 0x0F) << 8) | buf[offset++];
-
-  // Skip PPS26
-  offset++;
-
-  // PPS27
-  dsc.first_line_bpg_offset = buf[offset++] & 0x1F;
-
-  // PPS28-29
-  dsc.nfl_bpg_offset = (buf[offset++] << 8) | buf[offset++];
-  
-  // PPS30-31
-  dsc.slice_bpg_offset = (buf[offset++] << 8) | buf[offset++];
-
-  // PPS32-33
-  dsc.initial_offset = (buf[offset++] << 8) | buf[offset++];
-
-  // PPS34-35
-  dsc.final_offset = (buf[offset++] << 8) | buf[offset++];
-
-  // PPS36-37
-  dsc.flatness_min_qp = buf[offset++] & 0x1F;
-  dsc.flatness_max_qp = buf[offset++] & 0x1F;
-
-  // PPS38-39
-  dsc.rc_model_size = (buf[offset++] << 8) | buf[offset++];
-
-  // PPS40
-  dsc.rc_edge_factor = buf[offset++] & 0x0F;
-
-  // PPS41-42
-  dsc.rc_quant_incr_limit0 = buf[offset++] & 0x1F;
-  dsc.rc_quant_incr_limit1 = buf[offset++] & 0x1F;
-
-  // PPS43
-  const p43 = buf[offset++];
-  dsc.rc_tgt_offset_high = (p43 >> 4) & 0x0F;
-  dsc.rc_tgt_offset_low = p43 & 0x0F;
-
-  // PPS44-57
-  for (let i = 0; i < DSC_NUM_BUF_RANGES - 1; i++) {
-    dsc.rc_buf_thresh[i] = buf[offset++];
+  for (const key of numericKeys) {
+    const [offset, width, shift = 0] = numbers[key];
+    if (offset >= 88 && !v12) continue;
+    let value = key === 'pps_identifier' ? ppsId : dsc[key];
+    if (key === 'bits_per_pixel' && isNative(dsc)) value *= 2;
+    const mask = ((1 << width) - 1) << shift;
+    if (width > 8) {
+      view.setUint16(offset, (view.getUint16(offset) & ~mask) | (value & mask));
+    } else {
+      buf[offset] = (buf[offset] & ~mask) | ((value << shift) & mask);
+    }
   }
-
-  // PPS58-87
+  for (const key of flagKeys) {
+    const [offset, bit] = flags[key];
+    if (offset >= 88 && !v12) continue;
+    buf[offset] = (buf[offset] & ~(1 << bit)) | (Number(dsc[key]) << bit);
+  }
+  buf.set(dsc.rc_buf_thresh, 44);
   for (let i = 0; i < DSC_NUM_BUF_RANGES; i++) {
-    const b0 = buf[offset++];
-    const b1 = buf[offset++];
-    let bpg = b1 & 0x3F;
-    // Sign extension for 6-bit signed integer
-    if (bpg > 31) bpg -= 64;
-    
+    const range = dsc.rc_range_params[i];
+    view.setUint16(58 + i * 2, ((range.range_min_qp & 31) << 11)
+      | ((range.range_max_qp & 31) << 6) | (range.range_bpg_offset & 63));
+  }
+  return buf;
+}
+
+export function decodePPSToDsc(source: Uint8Array): DrmDscConfig {
+  const buf = source.length === SDE_DSC_PPS_SIZE ? source : copyPps(source);
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const dsc = createEmptyDscConfig();
+  const v12 = (buf[0] & 15) >= 2;
+  for (const key of numericKeys) {
+    const [offset, width, shift = 0] = numbers[key];
+    if (offset >= 88 && !v12) continue;
+    const value = width > 8 ? view.getUint16(offset) : buf[offset];
+    dsc[key] = (value >> shift) & ((1 << width) - 1);
+  }
+  for (const key of flagKeys) {
+    const [offset, bit] = flags[key];
+    if (offset >= 88 && !v12) continue;
+    dsc[key] = !!(buf[offset] & (1 << bit));
+  }
+  if (isNative(dsc)) dsc.bits_per_pixel /= 2;
+  for (let i = 0; i < DSC_NUM_BUF_RANGES - 1; i++) dsc.rc_buf_thresh[i] = buf[44 + i];
+  for (let i = 0; i < DSC_NUM_BUF_RANGES; i++) {
+    const value = view.getUint16(58 + i * 2);
+    const bpg = value & 63;
     dsc.rc_range_params[i] = {
-      range_min_qp: (b0 >> 3) & 0x1F,
-      range_max_qp: ((b0 & 0x07) << 2) | ((b1 >> 6) & 0x03),
-      range_bpg_offset: bpg
+      range_min_qp: value >> 11,
+      range_max_qp: (value >> 6) & 31,
+      range_bpg_offset: bpg >= 32 ? bpg - 64 : bpg,
     };
   }
-
-  // PPS88+ (DSC 1.2)
-  if (dsc.dsc_version_minor >= 0x02) {
-    const p88 = buf[offset++];
-    dsc.native_422 = (p88 & 0x01) === 1;
-    dsc.native_420 = (p88 & 0x02) === 2;
-    dsc.second_line_bpg_offset = buf[offset++];
-    dsc.nsl_bpg_offset = (buf[offset++] << 8) | buf[offset++];
-    dsc.second_line_offset_adj = (buf[offset++] << 8) | buf[offset++];
-  }
-
-  // Re-calculate logical BPP (bits_per_pixel) based on PPS bits
-  if (dsc.native_422 || dsc.native_420) {
-    dsc.bits_per_pixel = bpp_raw / 2;
-  } else {
-    dsc.bits_per_pixel = bpp_raw;
-  }
-
   return dsc;
 }
 
-/**
- * Mapping from PPS Byte Index to Config Field Name(s).
- * Maps a single byte index to one or more DrmDscConfig keys.
- */
-export const PPS_BYTE_TO_FIELDS: Record<number, string[]> = {
-  0: ["dsc_version_major", "dsc_version_minor"],
-  // 1: pps_id not in config struct
-  3: ["line_buf_depth", "bits_per_component"],
-  4: ["bits_per_pixel", "block_pred_enable", "convert_rgb", "simple_422", "vbr_enable"],
-  5: ["bits_per_pixel"], // low bits
-  6: ["pic_height"],
-  7: ["pic_height"],
-  8: ["pic_width"],
-  9: ["pic_width"],
-  10: ["slice_height"],
-  11: ["slice_height"],
-  12: ["slice_width"],
-  13: ["slice_width"],
-  14: ["slice_chunk_size"],
-  15: ["slice_chunk_size"],
-  16: ["initial_xmit_delay"],
-  17: ["initial_xmit_delay"],
-  18: ["initial_dec_delay"],
-  19: ["initial_dec_delay"],
-  21: ["initial_scale_value"],
-  22: ["scale_increment_interval"],
-  23: ["scale_increment_interval"],
-  24: ["scale_decrement_interval"],
-  25: ["scale_decrement_interval"],
-  27: ["first_line_bpg_offset"],
-  28: ["nfl_bpg_offset"],
-  29: ["nfl_bpg_offset"],
-  30: ["slice_bpg_offset"],
-  31: ["slice_bpg_offset"],
-  32: ["initial_offset"],
-  33: ["initial_offset"],
-  34: ["final_offset"],
-  35: ["final_offset"],
-  36: ["flatness_min_qp"],
-  37: ["flatness_max_qp"],
-  38: ["rc_model_size"],
-  39: ["rc_model_size"],
-  40: ["rc_edge_factor"],
-  41: ["rc_quant_incr_limit0"],
-  42: ["rc_quant_incr_limit1"],
-  43: ["rc_tgt_offset_high", "rc_tgt_offset_low"],
-  // DSC 1.2 specific fields
-  88: ["native_422", "native_420"],
-  89: ["second_line_bpg_offset"],
-  90: ["nsl_bpg_offset"],
-  91: ["nsl_bpg_offset"],
-  92: ["second_line_offset_adj"],
-  93: ["second_line_offset_adj"],
-};
-
-// Fill in dynamic arrays for PPS_BYTE_TO_FIELDS
-for (let i = 0; i < 14; i++) {
-  PPS_BYTE_TO_FIELDS[44 + i] = [`rc_buf_thresh[${i}]`];
-}
-for (let i = 0; i < 15; i++) {
-  const fields = [`rc_range_params[${i}]`];
-  PPS_BYTE_TO_FIELDS[58 + i * 2] = fields;
-  PPS_BYTE_TO_FIELDS[59 + i * 2] = fields;
-}
-
-/**
- * Inverted Mapping: Config Field Name -> PPS Byte Indices
- */
+export const PPS_BYTE_TO_FIELDS: Record<number, string[]> = {};
 export const FIELD_TO_PPS_MAP: Record<string, number[]> = {};
 
-Object.entries(PPS_BYTE_TO_FIELDS).forEach(([byteIdxStr, fields]) => {
-  const byteIdx = parseInt(byteIdxStr);
-  fields.forEach(field => {
-    if (!FIELD_TO_PPS_MAP[field]) {
-      FIELD_TO_PPS_MAP[field] = [];
-    }
-    // Avoid duplicates if multiple bytes map to same field
-    if (!FIELD_TO_PPS_MAP[field].includes(byteIdx)) {
-      FIELD_TO_PPS_MAP[field].push(byteIdx);
-    }
-  });
-});
+function mapField(key: string, start: number, twoBytes = false) {
+  const indices = twoBytes ? [start, start + 1] : [start];
+  FIELD_TO_PPS_MAP[key] = indices;
+  for (const index of indices) (PPS_BYTE_TO_FIELDS[index] ??= []).push(key);
+}
 
-/**
- * Legacy support alias
- */
-export const PPS_TO_FIELD_MAP: Record<number, string> = {};
+for (const key of numericKeys) mapField(key, numbers[key][0], numbers[key][1] > 8);
+for (const key of flagKeys) mapField(key, flags[key][0]);
+for (let i = 0; i < DSC_NUM_BUF_RANGES - 1; i++) mapField(`rc_buf_thresh[${i}]`, 44 + i);
+for (let i = 0; i < DSC_NUM_BUF_RANGES; i++) mapField(`rc_range_params[${i}]`, 58 + i * 2, true);
 
-/**
- * Compare two configs and return list of different keys.
- */
 export function compareDscConfigs(a: DrmDscConfig, b: DrmDscConfig): string[] {
   const diffs: string[] = [];
-  const keys = Object.keys(a) as Array<keyof DrmDscConfig>;
-  
-  for (const key of keys) {
-    const valA = a[key];
-    const valB = b[key];
-
-    if (Array.isArray(valA) && Array.isArray(valB)) {
-      if (JSON.stringify(valA) !== JSON.stringify(valB)) {
-        diffs.push(key);
-      }
-    } else if (typeof valA === 'object' && valA !== null && typeof valB === 'object' && valB !== null) {
-      if (JSON.stringify(valA) !== JSON.stringify(valB)) {
-        diffs.push(key);
-      }
-    } else if (valA !== valB) {
-      diffs.push(key);
-    }
+  for (const key of [...numericKeys, ...flagKeys]) {
+    if (a[key] !== b[key]) diffs.push(key);
   }
-  
+  a.rc_buf_thresh.forEach((threshold, i) => {
+    if (threshold !== b.rc_buf_thresh[i]) diffs.push(`rc_buf_thresh[${i}]`);
+  });
+  a.rc_range_params.forEach((range, i) => {
+    const other = b.rc_range_params[i];
+    if (range.range_min_qp !== other.range_min_qp || range.range_max_qp !== other.range_max_qp
+        || range.range_bpg_offset !== other.range_bpg_offset) diffs.push(`rc_range_params[${i}]`);
+  });
   return diffs;
-}
-
-export function bufferToHex(buf: Uint8Array): string {
-  return Array.from(buf).map(b => b.toString(16).padStart(2, '0')).join(' ');
-}
-
-export function hexToBuffer(hex: string): Uint8Array {
-  let cleaned = hex.replace(/0x/g, '');
-  cleaned = cleaned.replace(/[^0-9a-fA-F]/g, '');
-  if (cleaned.length === 0) return new Uint8Array(0);
-  const resultLength = Math.floor(cleaned.length / 2);
-  const result = new Uint8Array(resultLength);
-  for (let i = 0; i < resultLength; i++) {
-    result[i] = parseInt(cleaned.substring(i * 2, i * 2 + 2), 16);
-  }
-  return result;
 }

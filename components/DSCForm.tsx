@@ -1,305 +1,238 @@
+import { useState } from 'react';
+import type { DrmDscConfig, DrmDscRcRangeParameters } from '../types';
+import { changeMode, fieldLimits } from '../services/dscService';
+import type { FlagField, NumericField } from '../services/dscService';
 
-import React, { useState } from 'react';
-import { DrmDscConfig, DSC_NUM_BUF_RANGES } from '../types';
-
-interface InputFieldProps {
-  label: string;
-  field: keyof DrmDscConfig;
-  value: any;
-  type?: string;
-  step?: number;
-  min?: number;
-  max?: number;
-  isDiff: boolean;
-  isActive: boolean;
-  onChange: (key: keyof DrmDscConfig, value: any) => void;
-  onFocus: (field: string) => void;
-  onBlur: () => void;
-  onMouseEnter: (field: string) => void;
-  onMouseLeave: () => void;
-}
-
-const InputField: React.FC<InputFieldProps> = ({ 
-  label, field, value, type = 'number', step = 1, min, max, 
-  isDiff, isActive, onChange, onFocus, onBlur, onMouseEnter, onMouseLeave 
-}) => {
-  return (
-    <div 
-      onMouseEnter={() => onMouseEnter(field as string)}
-      onMouseLeave={onMouseLeave}
-      className={`flex flex-col p-2 border rounded transition-all duration-200 ${isActive ? 'ring-2 ring-blue-500 bg-blue-50 border-blue-300' : isDiff ? 'border-red-500 bg-red-50' : 'border-slate-200 hover:border-slate-300'}`}
-    >
-      <label className={`text-[10px] font-bold mb-1 uppercase tracking-tight ${isActive ? 'text-blue-600' : 'text-slate-500'}`}>{label}</label>
-      {type === 'checkbox' ? (
-        <input 
-          type="checkbox" 
-          checked={!!value} 
-          onChange={(e) => onChange(field, e.target.checked)}
-          onFocus={() => onFocus(field as string)}
-          onBlur={onBlur}
-          className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-        />
-      ) : (
-        <input 
-          type="number" 
-          value={value as number} 
-          step={step}
-          min={min}
-          max={max}
-          onChange={(e) => onChange(field, parseFloat(e.target.value) || 0)}
-          onFocus={() => onFocus(field as string)}
-          onBlur={onBlur}
-          className="text-sm bg-transparent border-none focus:outline-none focus:ring-0 w-full font-mono"
-        />
-      )}
-    </div>
-  );
-};
+export type FormSection = 'general' | 'rc' | 'tables';
 
 interface DSCFormProps {
   config: DrmDscConfig;
   onChange: (config: DrmDscConfig) => void;
-  highlightKeys?: string[];
-  activeFields?: string[];
-  onHoverField?: (key: string | null) => void;
+  language: 'en' | 'zh';
+  section: FormSection;
+  onSectionChange: (section: FormSection) => void;
+  highlightKeys: string[];
+  activeFields: string[];
+  onHoverField: (key: string | null) => void;
 }
 
-const DSCForm: React.FC<DSCFormProps> = ({ 
-  config, 
-  onChange, 
-  highlightKeys = [], 
-  activeFields = [],
-  onHoverField
-}) => {
-  const [focusedField, setFocusedField] = useState<string | null>(null);
+interface NumberInputProps {
+  label: string;
+  value: number;
+  min?: number;
+  max: number;
+  step?: number;
+  disabled?: boolean;
+  onChange: (value: number) => void;
+}
 
-  const handleChange = (key: keyof DrmDscConfig, value: any) => {
-    onChange({ ...config, [key]: value });
-  };
-
-  const handleRangeChange = (index: number, field: string, value: number) => {
-    const newRanges = [...config.rc_range_params];
-    newRanges[index] = { ...newRanges[index], [field]: value };
-    onChange({ ...config, rc_range_params: newRanges });
-  };
-
-  const handleThreshChange = (index: number, value: number) => {
-    const newThresh = [...config.rc_buf_thresh];
-    newThresh[index] = value;
-    onChange({ ...config, rc_buf_thresh: newThresh });
-  };
-
-  const handleFieldEnter = (field: string) => {
-    if (!focusedField) onHoverField?.(field);
-  };
-
-  const handleFieldLeave = () => {
-    if (!focusedField) onHoverField?.(null);
-  };
-
-  const handleFieldFocus = (field: string) => {
-    setFocusedField(field);
-    onHoverField?.(field);
-  };
-
-  const handleFieldBlur = () => {
-    setFocusedField(null);
-    onHoverField?.(null);
-  };
-
-  const renderInput = (label: string, field: keyof DrmDscConfig, type: string = 'number', step: number = 1, min?: number, max?: number) => (
-    <InputField
-      key={field}
-      label={label}
-      field={field}
-      value={config[field]}
-      type={type}
-      step={step}
+// Allow incomplete edits (e.g. a minus sign) without packing invalid values into the PPS.
+function NumberInput({ label, value, min = 0, max, step = 1, disabled, onChange }: NumberInputProps) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      type="number"
+      aria-label={label}
+      title={`${min} … ${max}`}
+      className="w-full min-w-0 bg-transparent font-mono text-sm tabular-nums outline-none invalid:text-rose-700 disabled:cursor-not-allowed"
+      value={draft ?? value}
       min={min}
       max={max}
-      isDiff={highlightKeys.includes(field)}
-      isActive={activeFields.includes(field)}
-      onChange={handleChange}
-      onFocus={handleFieldFocus}
-      onBlur={handleFieldBlur}
-      onMouseEnter={handleFieldEnter}
-      onMouseLeave={handleFieldLeave}
+      step={step}
+      required
+      disabled={disabled}
+      onChange={e => {
+        const input = e.currentTarget;
+        setDraft(input.value);
+        if (input.validity.valid) onChange(input.valueAsNumber);
+      }}
+      onKeyDown={e => {
+        if (e.key === 'Enter' && e.currentTarget.reportValidity()) e.currentTarget.blur();
+      }}
+      onBlur={() => setDraft(null)}
     />
   );
+}
 
-  const isThreshDiff = highlightKeys.includes('rc_buf_thresh');
-  const isRangesDiff = highlightKeys.includes('rc_range_params');
+const rangeKeys = ['range_min_qp', 'range_max_qp', 'range_bpg_offset'] as const;
 
-  // Logic to show DSC 1.2 fields if version >= 2 OR if any of those fields are actively selected in Hex Viewer
-  const dsc12Fields = ['second_line_bpg_offset', 'nsl_bpg_offset', 'second_line_offset_adj', 'native_422', 'native_420'];
-  const showDsc12 = config.dsc_version_minor >= 2 || activeFields.some(f => dsc12Fields.includes(f));
+function DSCForm({ config, onChange, language, section, onSectionChange, highlightKeys, activeFields, onHoverField }: DSCFormProps) {
+  const zh = language === 'zh';
+  const [focused, setFocused] = useState<string | null>(null);
+  const v12 = config.dsc_version_minor >= 2;
+  const fractionalBpp = !Number.isInteger(config.bits_per_pixel);
+  const largeBpp = config.bits_per_pixel > 511.5;
+  const sections = {
+    general: zh ? '基本参数' : 'General',
+    rc: zh ? '速率控制' : 'Rate control',
+    tables: zh ? 'RC 表格' : 'RC tables',
+  };
+
+  const interactions = (key: string) => ({
+    onFocus: () => { setFocused(key); onHoverField(key); },
+    onBlur: () => { setFocused(null); onHoverField(null); },
+    onMouseEnter: () => { if (!focused) onHoverField(key); },
+    onMouseLeave: () => { if (!focused) onHoverField(null); },
+  });
+
+  const styleFor = (key: string) => activeFields.includes(key)
+    ? 'border-blue-400 bg-blue-50 ring-1 ring-blue-300'
+    : highlightKeys.includes(key) ? 'border-rose-300 bg-rose-50' : 'border-slate-200 hover:border-slate-400';
+
+  const number = (key: NumericField, label: string, disabled = false) => (
+    <label key={key} {...interactions(key)} className={`field ${styleFor(key)}`}>
+      <span>{label}</span>
+      <NumberInput
+        value={config[key]}
+        label={key}
+        disabled={disabled}
+        {...fieldLimits(key, config)}
+        min={key === 'dsc_version_minor' && fractionalBpp ? 2 : 0}
+        onChange={value => onChange(key === 'dsc_version_minor'
+          ? changeMode(config, key, value) : { ...config, [key]: value })}
+      />
+    </label>
+  );
+
+  const flag = (key: FlagField, label: string) => {
+    const nativeFlag = key === 'native_422' || key === 'native_420';
+    const toggled = changeMode(config, key, !config[key]);
+    const disabled = (nativeFlag && !v12) || toggled === config;
+    return (
+      <label key={key} {...interactions(key)} className={`field flex-row! items-center justify-between cursor-pointer ${styleFor(key)}`}>
+        <span>{label}</span>
+        <input
+          type="checkbox" checked={config[key]} disabled={disabled} aria-label={key}
+          className="size-4 shrink-0 accent-blue-600"
+          onChange={() => onChange(toggled)}
+        />
+      </label>
+    );
+  };
+
+  const updateRange = (index: number, key: keyof DrmDscRcRangeParameters, value: number) => {
+    const ranges = [...config.rc_range_params];
+    ranges[index] = { ...ranges[index], [key]: value };
+    onChange({ ...config, rc_range_params: ranges });
+  };
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 p-4">
-      <style>{`
-        input[type=number]::-webkit-inner-spin-button, 
-        input[type=number]::-webkit-outer-spin-button { 
-          -webkit-appearance: none; 
-          margin: 0; 
-        }
-        input[type=number] {
-          -moz-appearance: textfield;
-        }
-      `}</style>
-
-      {/* General Settings */}
-      <div className="col-span-full border-b pb-1 mb-2 font-bold text-slate-800 text-xs uppercase tracking-widest">General Settings</div>
-      {renderInput("Major Version", "dsc_version_major")}
-      {renderInput("Minor Version", "dsc_version_minor")}
-      {renderInput("BPC (8/10/12/14)", "bits_per_component")}
-      {renderInput("BPP (Logical * 16)", "bits_per_pixel")}
-      {renderInput("Pic Width", "pic_width")}
-      {renderInput("Pic Height", "pic_height")}
-      {renderInput("Slice Width", "slice_width")}
-      {renderInput("Slice Height", "slice_height")}
-      {renderInput("Line Buf Depth", "line_buf_depth")}
-      {renderInput("Native 422", "native_422", "checkbox")}
-      {renderInput("Native 420", "native_420", "checkbox")}
-      {renderInput("Convert RGB", "convert_rgb", "checkbox")}
-      {renderInput("Simple 422", "simple_422", "checkbox")}
-      {renderInput("VBR Enable", "vbr_enable", "checkbox")}
-      {renderInput("Block Pred Enable", "block_pred_enable", "checkbox")}
-
-      {/* RC Settings */}
-      <div className="col-span-full border-b pb-1 mb-2 mt-4 font-bold text-slate-800 text-xs uppercase tracking-widest">Rate Control Settings</div>
-      {renderInput("RC Model Size", "rc_model_size")}
-      {renderInput("RC Edge Factor", "rc_edge_factor")}
-      {renderInput("RC Quant Incr Limit 0", "rc_quant_incr_limit0")}
-      {renderInput("RC Quant Incr Limit 1", "rc_quant_incr_limit1")}
-      {renderInput("RC Tgt Offset Low", "rc_tgt_offset_low")}
-      {renderInput("RC Tgt Offset High", "rc_tgt_offset_high")}
-      {renderInput("Initial Offset", "initial_offset")}
-      {renderInput("Final Offset", "final_offset")}
-      {renderInput("Initial Scale Value", "initial_scale_value")}
-      {renderInput("Scale Incr Interval", "scale_increment_interval")}
-      {renderInput("Scale Decr Interval", "scale_decrement_interval")}
-      {renderInput("Initial Xmit Delay", "initial_xmit_delay")}
-      {renderInput("Initial Dec Delay", "initial_dec_delay")}
-      {renderInput("First Line BPG Offset", "first_line_bpg_offset")}
-      {renderInput("NFL BPG Offset", "nfl_bpg_offset")}
-      {renderInput("Slice BPG Offset", "slice_bpg_offset")}
-      {renderInput("Flatness Min QP", "flatness_min_qp")}
-      {renderInput("Flatness Max QP", "flatness_max_qp")}
-      {renderInput("Slice Chunk Size", "slice_chunk_size")}
-
-      {/* DSC 1.2 Settings */}
-      {showDsc12 && (
-        <>
-          <div className="col-span-full border-b pb-1 mb-2 mt-4 font-bold text-slate-800 text-xs uppercase tracking-widest">
-            DSC 1.2 Specific Settings
-            {config.dsc_version_minor < 2 && <span className="ml-2 text-xs text-orange-500 normal-case font-normal">(Visible due to selection)</span>}
-          </div>
-          {renderInput("2nd Line BPG Offset", "second_line_bpg_offset")}
-          {renderInput("NSL BPG Offset", "nsl_bpg_offset")}
-          {renderInput("2nd Line Offset Adj", "second_line_offset_adj")}
-        </>
-      )}
-
-      {/* Thresholds */}
-      <div className={`col-span-full mt-6 p-4 rounded-xl border transition-all duration-200 ${isThreshDiff ? 'border-red-500 bg-red-50/50' : 'border-slate-200'}`}>
-        <h3 className="font-bold text-slate-700 mb-3 border-b pb-2 flex items-center text-xs uppercase tracking-wider">
-          RC Buffer Thresholds
-          {isThreshDiff && <span className="ml-2 text-[10px] bg-red-100 text-red-600 px-2 py-0.5 rounded-full">CHANGED</span>}
-        </h3>
-        <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
-          {config.rc_buf_thresh.map((val, idx) => {
-            const fieldKey = `rc_buf_thresh[${idx}]`;
-            const isActive = activeFields.includes(fieldKey);
-            return (
-              <div 
-                key={idx} 
-                onMouseEnter={() => handleFieldEnter(fieldKey)}
-                onMouseLeave={handleFieldLeave}
-                className={`flex flex-col border p-2 rounded transition-all ${isActive ? 'bg-blue-600 border-blue-600 text-white' : 'border-slate-200 bg-white hover:border-slate-400'}`}
-              >
-                <span className={`text-[9px] mb-1 font-mono ${isActive ? 'text-blue-100' : 'text-slate-400'}`}>T{idx+1}</span>
-                <input 
-                  type="number" 
-                  value={val} 
-                  onChange={(e) => handleThreshChange(idx, parseInt(e.target.value) || 0)}
-                  onFocus={() => handleFieldFocus(fieldKey)}
-                  onBlur={handleFieldBlur}
-                  className={`text-xs focus:outline-none border-none p-0 w-full bg-transparent font-mono font-bold ${isActive ? 'text-white placeholder-blue-300' : 'text-slate-700'}`}
-                />
-              </div>
-            );
-          })}
+    <div className="@container min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm">
+      <nav className="flex gap-1 border-b border-slate-200 px-3" aria-label={zh ? '配置参数' : 'Configuration'}>
+        {(Object.keys(sections) as FormSection[]).map(key => (
+          <button
+            key={key} type="button" aria-pressed={section === key}
+            className={`px-2 @sm:px-4 py-3.5 text-sm font-semibold border-b-2 ${section === key
+              ? 'text-blue-700 border-blue-600' : 'text-slate-500 border-transparent hover:text-slate-900'}`}
+            onClick={() => onSectionChange(key)}
+          >
+            {sections[key]}
+          </button>
+        ))}
+      </nav>
+      {section === 'general' && (
+        <div className="fields">
+          {number('dsc_version_major', zh ? '主版本号' : 'Major version')}
+          {number('dsc_version_minor', zh ? '次版本号' : 'Minor version')}
+          {number('pps_identifier', zh ? 'PPS 标识符' : 'PPS identifier')}
+          {number('bits_per_component', zh ? '分量位深 (BPC)' : 'Bits per component')}
+          {number('bits_per_pixel', zh ? '逻辑 BPP × 16' : 'Logical BPP × 16')}
+          {number('line_buf_depth', zh ? '行缓冲位深' : 'Line buffer depth')}
+          {number('pic_width', zh ? '图像宽度' : 'Picture width')}
+          {number('pic_height', zh ? '图像高度' : 'Picture height')}
+          {number('slice_chunk_size', zh ? '切片块大小' : 'Slice chunk size')}
+          {number('slice_width', zh ? '切片宽度' : 'Slice width')}
+          {number('slice_height', zh ? '切片高度' : 'Slice height')}
+          {flag('block_pred_enable', zh ? '块预测' : 'Block prediction')}
+          {flag('convert_rgb', zh ? 'RGB 转换' : 'Convert RGB')}
+          {flag('simple_422', 'Simple 4:2:2')}
+          {flag('vbr_enable', zh ? '可变码率' : 'Enable VBR')}
+          <h3 className="form-heading">DSC 1.2</h3>
+          {flag('native_422', 'Native 4:2:2')}
+          {flag('native_420', 'Native 4:2:0')}
+          {!v12 && <p className="self-center text-xs text-slate-500">{zh ? '次版本号为 2 时可用' : 'Set minor version to 2 to enable'}</p>}
+          {v12 && (largeBpp || fractionalBpp) && (
+            <p className="col-span-full text-xs text-amber-800">
+              {largeBpp
+                ? (zh ? '切换到原生模式前，请将逻辑 BPP × 16 降至 511.5 或以下。' : 'Reduce logical BPP × 16 to 511.5 or less before enabling native mode.')
+                : (zh ? '退出原生模式前，请将逻辑 BPP × 16 设为整数。' : 'Set logical BPP × 16 to an integer before leaving native mode.')}
+            </p>
+          )}
+          {v12 && <>
+            <div className="hidden @md:block" />
+            {number('second_line_bpg_offset', zh ? '第二行 BPG 偏移' : '2nd line BPG offset', !config.native_420)}
+            {number('nsl_bpg_offset', zh ? 'NSL BPG 偏移' : 'NSL BPG offset', !config.native_420)}
+            {number('second_line_offset_adj', zh ? '第二行偏移调整' : '2nd line offset adj.', !config.native_420)}
+          </>}
         </div>
-      </div>
-
-      {/* RC Ranges */}
-      <div className={`col-span-full mt-6 overflow-x-auto p-4 rounded-xl border transition-all duration-200 ${isRangesDiff ? 'border-red-500 bg-red-50/50' : 'border-slate-200'}`}>
-        <h3 className="font-bold text-slate-700 mb-3 border-b pb-2 flex items-center text-xs uppercase tracking-wider">
-          RC Range Parameters
-          {isRangesDiff && <span className="ml-2 text-[10px] bg-red-100 text-red-600 px-2 py-0.5 rounded-full">CHANGED</span>}
-        </h3>
-        <table className="w-full text-left text-xs border-collapse font-mono">
-          <thead className="bg-slate-50 text-slate-500">
-            <tr>
-              <th className="p-2 border border-slate-200">R#</th>
-              <th className="p-2 border border-slate-200">Min QP</th>
-              <th className="p-2 border border-slate-200">Max QP</th>
-              <th className="p-2 border border-slate-200">BPG Offset (Signed 6-bit)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {config.rc_range_params.map((range, idx) => {
-              const fieldKey = `rc_range_params[${idx}]`;
-              const isActive = activeFields.includes(fieldKey);
+      )}
+      {section === 'rc' && (
+        <div className="fields">
+          {number('rc_model_size', zh ? 'RC 模型大小' : 'RC model size')}
+          {number('rc_edge_factor', zh ? 'RC 边缘因子' : 'RC edge factor')}
+          {number('initial_scale_value', zh ? '初始缩放值' : 'Initial scale value')}
+          {number('rc_quant_incr_limit0', zh ? '量化增量上限 0' : 'RC quant incr. limit 0')}
+          {number('rc_quant_incr_limit1', zh ? '量化增量上限 1' : 'RC quant incr. limit 1')}
+          {number('rc_tgt_offset_low', zh ? '目标偏移下限' : 'RC target offset low')}
+          {number('rc_tgt_offset_high', zh ? '目标偏移上限' : 'RC target offset high')}
+          {number('initial_offset', zh ? '初始偏移' : 'Initial offset')}
+          {number('final_offset', zh ? '最终偏移' : 'Final offset')}
+          {number('scale_increment_interval', zh ? '缩放递增间隔' : 'Scale incr. interval')}
+          {number('scale_decrement_interval', zh ? '缩放递减间隔' : 'Scale decr. interval')}
+          {number('initial_xmit_delay', zh ? '初始传输延迟' : 'Initial transmit delay')}
+          {number('initial_dec_delay', zh ? '初始解码延迟' : 'Initial decode delay')}
+          {number('first_line_bpg_offset', zh ? '首行 BPG 偏移' : 'First line BPG offset')}
+          {number('nfl_bpg_offset', zh ? '非首行 BPG 偏移' : 'NFL BPG offset')}
+          {number('slice_bpg_offset', zh ? '切片 BPG 偏移' : 'Slice BPG offset')}
+          {number('flatness_min_qp', zh ? '平坦度最小 QP' : 'Flatness min QP')}
+          {number('flatness_max_qp', zh ? '平坦度最大 QP' : 'Flatness max QP')}
+        </div>
+      )}
+      {section === 'tables' && (
+        <div className="p-4">
+          <h3 className="form-heading">{zh ? 'RC 缓冲区阈值' : 'RC buffer thresholds'}</h3>
+          <div className="grid grid-cols-4 @md:grid-cols-7 gap-2 mt-2">
+            {config.rc_buf_thresh.map((value, idx) => {
+              const key = `rc_buf_thresh[${idx}]`;
               return (
-                <tr 
-                  key={idx} 
-                  onMouseEnter={() => handleFieldEnter(fieldKey)}
-                  onMouseLeave={handleFieldLeave}
-                  className={`transition-colors ${isActive ? 'bg-blue-50' : 'even:bg-slate-50/50'}`}
-                >
-                  <td className={`p-2 border border-slate-200 font-bold ${isActive ? 'text-blue-600' : ''}`}>#{idx}</td>
-                  <td className="p-2 border border-slate-200">
-                    <input 
-                      type="number" 
-                      value={range.range_min_qp} 
-                      onChange={(e) => handleRangeChange(idx, 'range_min_qp', parseInt(e.target.value) || 0)}
-                      onFocus={() => handleFieldFocus(fieldKey)}
-                      onBlur={handleFieldBlur}
-                      className={`w-full bg-transparent outline-none ${isActive ? 'font-bold' : ''}`}
-                    />
-                  </td>
-                  <td className="p-2 border border-slate-200">
-                    <input 
-                      type="number" 
-                      value={range.range_max_qp} 
-                      onChange={(e) => handleRangeChange(idx, 'range_max_qp', parseInt(e.target.value) || 0)}
-                      onFocus={() => handleFieldFocus(fieldKey)}
-                      onBlur={handleFieldBlur}
-                      className={`w-full bg-transparent outline-none ${isActive ? 'font-bold' : ''}`}
-                    />
-                  </td>
-                  <td className="p-2 border border-slate-200">
-                    <input 
-                      type="number" 
-                      min="-32"
-                      max="31"
-                      value={range.range_bpg_offset} 
-                      onChange={(e) => handleRangeChange(idx, 'range_bpg_offset', parseInt(e.target.value) || 0)}
-                      onFocus={() => handleFieldFocus(fieldKey)}
-                      onBlur={handleFieldBlur}
-                      className={`w-full bg-transparent outline-none font-bold ${range.range_bpg_offset < 0 ? 'text-orange-600' : ''}`}
-                    />
-                  </td>
-                </tr>
+                <label key={key} {...interactions(key)} className={`field px-2! ${styleFor(key)}`}>
+                  <span>T{idx}</span>
+                  <NumberInput label={key} value={value} max={255} onChange={value => {
+                    const thresholds = [...config.rc_buf_thresh];
+                    thresholds[idx] = value;
+                    onChange({ ...config, rc_buf_thresh: thresholds });
+                  }} />
+                </label>
               );
             })}
-          </tbody>
-        </table>
-      </div>
+          </div>
+          <h3 className="form-heading mt-5">{zh ? 'RC 区间参数' : 'RC range parameters'}</h3>
+          <table className="mt-2 w-full table-fixed text-left text-xs">
+            <thead className="text-slate-600">
+              <tr><th className="w-10">#</th><th>Min QP</th><th>Max QP</th><th>BPG (−32…31)</th></tr>
+            </thead>
+            <tbody>
+              {config.rc_range_params.map((range, idx) => {
+                const key = `rc_range_params[${idx}]`;
+                return (
+                  <tr key={key} {...interactions(key)} className={`border-b ${styleFor(key)}`}>
+                    <th className="font-mono text-slate-500">{idx}</th>
+                    {rangeKeys.map(field => (
+                      <td key={field} className="py-1.5 px-1 focus-within:bg-blue-100 has-invalid:bg-rose-100">
+                        <NumberInput label={`${key}.${field}`} value={range[field]}
+                          min={field === 'range_bpg_offset' ? -32 : 0} max={31}
+                          onChange={value => updateRange(idx, field, value)} />
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
-};
+}
 
 export default DSCForm;
-    

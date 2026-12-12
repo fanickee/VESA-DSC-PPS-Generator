@@ -1,8 +1,8 @@
-
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 
 interface HexViewerProps {
   buffer: Uint8Array;
+  language: 'en' | 'zh';
   onChange?: (buffer: Uint8Array) => void;
   diffBuffer?: Uint8Array;
   highlightIndices?: number[];
@@ -10,112 +10,133 @@ interface HexViewerProps {
   onSelect?: (index: number | null) => void;
 }
 
-const HexViewer: React.FC<HexViewerProps> = ({ 
-  buffer, 
-  onChange, 
-  diffBuffer, 
-  highlightIndices = [], 
+const columns = 16;
+const arrowOffsets: Record<string, number> = {
+  ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns,
+};
+
+const HexViewer: React.FC<HexViewerProps> = ({
+  buffer,
+  language,
+  onChange,
+  diffBuffer,
+  highlightIndices = [],
   onHoverByte,
-  onSelect
+  onSelect,
 }) => {
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
-  const [inputValue, setInputValue] = useState('');
+  const [tabIdx, setTabIdx] = useState(0);
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const invalidHex = language === 'zh' ? '请输入 1 至 2 位十六进制数' : 'Enter one or two hex digits';
 
   const startEdit = (idx: number) => {
     if (!onChange) return;
     setEditingIdx(idx);
-    setInputValue(buffer[idx].toString(16).padStart(2, '0'));
     onSelect?.(idx);
   };
 
-  const handleInput = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      submitEdit();
-    } else if (e.key === 'Escape') {
-      setEditingIdx(null);
-      onSelect?.(null);
-    }
-  };
-
-  const submitEdit = () => {
-    // If we are not editing, do nothing
-    if (editingIdx === null) return;
-    
-    // Check if we need to update value
-    if (onChange) {
-      const val = parseInt(inputValue, 16);
-      if (!isNaN(val) && val >= 0 && val <= 255) {
-        const newBuf = new Uint8Array(buffer);
-        newBuf[editingIdx] = val;
-        onChange(newBuf);
+  // All edits finish on blur, including Enter and Escape returning focus to the cell.
+  const finishEdit = (idx: number, input: HTMLInputElement) => {
+    if (input.validity.valid) {
+      const value = Number.parseInt(input.value, 16);
+      if (value !== buffer[idx] && onChange) {
+        const next = buffer.slice();
+        next[idx] = value;
+        onChange(next);
       }
     }
-    
     setEditingIdx(null);
     onSelect?.(null);
   };
 
-  const rows = [];
-  for (let i = 0; i < buffer.length; i += 16) {
-    rows.push(Array.from(buffer.slice(i, i + 16)));
-  }
-
   return (
-    <div className="bg-slate-900 text-slate-300 p-2 rounded-b-lg font-mono text-xs shadow-inner relative group">
-      <div className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-1">
-        {rows.map((row, rowIdx) => (
-          <React.Fragment key={rowIdx}>
-            <div className="text-slate-500 border-r border-slate-700 pr-2 flex items-center h-6 select-none">
-              {(rowIdx * 16).toString(16).padStart(3, '0').toUpperCase()}
-            </div>
-            <div className="grid grid-cols-16 gap-x-1">
-              {row.map((byte, byteIdx) => {
-                const totalIdx = rowIdx * 16 + byteIdx;
-                const isDifferent = diffBuffer && diffBuffer[totalIdx] !== byte;
-                const isEditing = editingIdx === totalIdx;
-                const isHighlighted = highlightIndices.includes(totalIdx);
+    <div className="@container overflow-x-auto bg-slate-900 text-slate-200 p-2 font-mono text-xs">
+      <div className="grid min-w-[20rem] grid-cols-[auto_1fr] gap-x-2 gap-y-1">
+        {Array.from({ length: Math.ceil(buffer.length / columns) }, (_, rowIdx) => {
+          const offset = rowIdx * columns;
+          return (
+            <React.Fragment key={offset}>
+              <div className="text-slate-400 border-r border-slate-700 pr-2 flex items-center select-none">
+                {offset.toString(16).padStart(3, '0').toUpperCase()}
+              </div>
+              <div className="grid grid-cols-[repeat(16,minmax(0,1fr))] gap-x-0.5 @md:gap-x-1">
+                {Array.from(buffer.subarray(offset, offset + columns), (byte, byteIdx) => {
+                  const totalIdx = offset + byteIdx;
+                  const hex = byte.toString(16).padStart(2, '0').toUpperCase();
+                  const isDifferent = diffBuffer && diffBuffer[totalIdx] !== byte;
+                  const isEditing = editingIdx === totalIdx;
+                  const isHighlighted = highlightIndices.includes(totalIdx);
+                  const diffLabel = isDifferent ? (language === 'zh' ? '，有差异' : ', different') : '';
 
-                return (
-                  <div
-                    key={byteIdx}
-                    onMouseEnter={() => onHoverByte?.(totalIdx)}
-                    onMouseLeave={() => onHoverByte?.(null)}
-                    onClick={() => startEdit(totalIdx)}
-                    title={`PPS ${totalIdx}`}
-                    className={`
-                      relative cursor-pointer rounded transition-all duration-75 
-                      flex items-center justify-center h-6 w-full
-                      ${isDifferent ? 'bg-red-900/50 text-red-400' : 'hover:bg-slate-800 hover:text-white'}
-                      ${isEditing ? 'ring-2 ring-blue-500 bg-white text-black z-10' : ''}
-                      ${isHighlighted ? 'bg-blue-600 text-white ring-1 ring-blue-300' : ''}
-                    `}
-                  >
-                    {isEditing ? (
-                      <input
-                        autoFocus
-                        value={inputValue}
-                        onChange={(e) => setInputValue(e.target.value.slice(0, 2))}
-                        onKeyDown={handleInput}
-                        onBlur={submitEdit}
-                        className="bg-transparent w-full h-full text-sm text-center leading-none focus:outline-none p-0 m-0 uppercase font-bold caret-black"
-                      />
-                    ) : (
-                      <span className="text-sm leading-none select-none">
-                        {byte.toString(16).padStart(2, '0').toUpperCase()}
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </React.Fragment>
-        ))}
+                  return (
+                    <div
+                      key={totalIdx}
+                      title={`PPS ${totalIdx}`}
+                      onMouseEnter={() => onHoverByte?.(totalIdx)}
+                      onMouseLeave={() => onHoverByte?.(null)}
+                      className="relative h-6 text-xs @md:text-sm leading-none"
+                    >
+                      <button
+                        ref={button => { buttons.current[totalIdx] = button; }}
+                        type="button"
+                        aria-label={`PPS ${totalIdx}, 0x${hex}${diffLabel}`}
+                        aria-hidden={isEditing}
+                        tabIndex={tabIdx === totalIdx && !isEditing ? 0 : -1}
+                        onFocus={() => { setTabIdx(totalIdx); onHoverByte?.(totalIdx); }}
+                        onBlur={() => onHoverByte?.(null)}
+                        onClick={() => startEdit(totalIdx)}
+                        onKeyDown={e => {
+                          const delta = arrowOffsets[e.key];
+                          if (!delta) return;
+                          e.preventDefault();
+                          buttons.current[totalIdx + delta]?.focus();
+                        }}
+                        className={`w-full h-full cursor-pointer rounded focus-visible:outline-2 focus-visible:outline-sky-300
+                          ${isDifferent ? 'bg-rose-900 text-rose-100 font-bold hover:bg-rose-800'
+                            : isHighlighted ? 'bg-blue-600 text-white' : 'hover:bg-slate-700 hover:text-white'}
+                          ${isHighlighted ? 'ring-1 ring-sky-300' : ''}`}
+                      >
+                        {hex}
+                      </button>
+                      {isEditing && (
+                        <input
+                          autoFocus
+                          aria-label={language === 'zh' ? `编辑 PPS ${totalIdx}` : `Edit PPS ${totalIdx}`}
+                          defaultValue={hex}
+                          required
+                          pattern="[0-9a-fA-F]{1,2}"
+                          spellCheck={false}
+                          autoComplete="off"
+                          onFocus={e => e.currentTarget.select()}
+                          onInput={e => {
+                            const input = e.currentTarget;
+                            input.setCustomValidity(input.validity.patternMismatch || !input.value ? invalidHex : '');
+                          }}
+                          onKeyDown={e => {
+                            const input = e.currentTarget;
+                            if (e.key === 'Escape') {
+                              input.value = input.defaultValue;
+                            } else if (e.key === 'Enter') {
+                              if (!input.reportValidity()) {
+                                input.select();
+                                return;
+                              }
+                            } else return;
+                            e.preventDefault();
+                            buttons.current[totalIdx]?.focus();
+                          }}
+                          onBlur={e => finishEdit(totalIdx, e.currentTarget)}
+                          className="absolute inset-0 z-10 w-full h-full rounded bg-white text-slate-950 text-center uppercase font-bold outline-none ring-2 ring-sky-400 invalid:bg-rose-100 invalid:ring-rose-500"
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </React.Fragment>
+          );
+        })}
       </div>
-      <style>{`
-        .grid-cols-16 {
-          grid-template-columns: repeat(16, minmax(0, 1fr));
-        }
-      `}</style>
     </div>
   );
 };
